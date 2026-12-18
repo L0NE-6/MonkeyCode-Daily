@@ -116,15 +116,22 @@ class MonkeyCodeDailyTests(unittest.TestCase):
         session = FakeSession(
             [
                 FakeResponse({"code": 0, "data": {"checked_in": True, "streak": 7}}),
+                FakeResponse({"code": 0, "data": {"count": 2, "items": []}}),
+                FakeResponse({"code": 0, "data": {"balance": 1234}}),
             ]
         )
         account = daily.Account("cn", "CN-1", "monkeycode_ai_session=x", daily.ORIGINS["cn"])
         result = daily.run_account(account, session=session)
         self.assertTrue(result.ok)
         self.assertEqual(result.outcome, "done")
-        self.assertEqual(len(session.calls), 1)
+        self.assertEqual(len(session.calls), 3)
         self.assertEqual(session.calls[0]["method"], "GET")
         self.assertEqual(session.calls[0]["url"], daily.ORIGINS["cn"] + daily.CHECKIN_PATH)
+        self.assertEqual(session.calls[1]["url"], daily.ORIGINS["cn"] + daily.INVITATIONS_PATH + "?page=1&size=1")
+        self.assertEqual(session.calls[2]["url"], daily.ORIGINS["cn"] + daily.WALLET_PATH)
+        self.assertEqual(result.detail["invitations"], 2)
+        self.assertEqual(result.detail["balance"], 1234.0)
+        self.assertIn("已邀请 2 人", result.message)
 
     def test_full_checkin_requires_server_readback(self):
         expires = 1_700_000_060 * 1000
@@ -141,6 +148,8 @@ class MonkeyCodeDailyTests(unittest.TestCase):
                 FakeResponse({"success": True, "token": "captcha-token"}),
                 FakeResponse({"code": 0, "data": {}}),
                 FakeResponse({"code": 0, "data": {"checked_in": True, "streak": 1, "reward": 10}}),
+                FakeResponse({"code": 0, "data": {"count": 0, "items": []}}),
+                FakeResponse({"code": 0, "data": {"balance": 10}}),
             ]
         )
         account = daily.Account(
@@ -152,7 +161,7 @@ class MonkeyCodeDailyTests(unittest.TestCase):
         result = daily.run_account(account, session=session, now=1_700_000_000)
         self.assertTrue(result.ok)
         self.assertEqual(result.outcome, "claimed")
-        self.assertEqual(len(session.calls), 5)
+        self.assertEqual(len(session.calls), 7)
         self.assertEqual(session.calls[1]["method"], "POST")
         self.assertEqual(session.calls[1]["url"], daily.ORIGINS["intl"] + daily.CHALLENGE_PATH)
         self.assertEqual(session.calls[2]["json"]["solutions"], [94])
@@ -197,6 +206,46 @@ class MonkeyCodeDailyTests(unittest.TestCase):
         )
         result = daily.AccountResult(account, True, "done", "ok")
         self.assertNotIn("super-secret", daily.format_summary([result]))
+
+    def test_task_extras_exchange_codes_and_wallet_delta(self):
+        session = FakeSession(
+            [
+                FakeResponse({"code": 0, "data": {"checked_in": True, "streak": 3}}),
+                FakeResponse({"code": 0, "data": {"count": 1, "items": []}}),
+                FakeResponse({"code": 0, "data": {"balance": 100}}),
+                FakeResponse({"code": 0, "data": {}}),
+                FakeResponse({"code": 0, "data": {}}),
+                FakeResponse({"code": 0, "data": {"balance": 300}}),
+            ]
+        )
+        account = daily.Account("cn", "CN-1", "monkeycode_ai_session=x", daily.ORIGINS["cn"])
+        with mock.patch.dict(os.environ, {"MONKEYCODE_EXCHANGE_CODES": "CODE-1,CODE-2"}):
+            result = daily.run_account(account, session=session)
+        self.assertTrue(result.ok)
+        self.assertEqual(len(session.calls), 6)
+        self.assertEqual(session.calls[3]["url"], daily.ORIGINS["cn"] + daily.EXCHANGE_PATH)
+        self.assertEqual(session.calls[3]["json"], {"code": "CODE-1"})
+        self.assertEqual(session.calls[4]["json"], {"code": "CODE-2"})
+        self.assertIn("已邀请 1 人", result.message)
+        self.assertIn("兑换码已提交", result.message)
+        self.assertIn("余额 +200", result.message)
+
+    def test_task_extras_exchange_failure_is_reported(self):
+        session = FakeSession(
+            [
+                FakeResponse({"code": 0, "data": {"checked_in": True}}),
+                FakeResponse({"code": 0, "data": {"count": 0, "items": []}}),
+                FakeResponse({"code": 0, "data": {"balance": 10}}),
+                FakeResponse({"code": 1001, "message": "invalid code", "data": {}}),
+                FakeResponse({"code": 0, "data": {"balance": 10}}),
+            ]
+        )
+        account = daily.Account("cn", "CN-1", "monkeycode_ai_session=x", daily.ORIGINS["cn"])
+        with mock.patch.dict(os.environ, {"MONKEYCODE_EXCHANGE_CODES": "BAD-CODE"}):
+            result = daily.run_account(account, session=session)
+        self.assertTrue(result.ok)
+        self.assertIn("兑换码失败", result.message)
+        self.assertNotIn("BAD-CODE", result.message)
 
     def test_load_accounts_reads_both_regions(self):
         with mock.patch.dict(

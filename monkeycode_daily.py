@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import requests
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 DEFAULT_TIMEOUT = 20
 MAX_HASHES = 8_000_000
 MAX_CHALLENGE_MS = 600_000
@@ -37,6 +37,9 @@ PROVIDER_LABELS = {
 CHECKIN_PATH = "/api/v1/users/wallet/checkin"
 CHALLENGE_PATH = "/api/v1/public/captcha/challenge"
 REDEEM_PATH = "/api/v1/public/captcha/redeem"
+WALLET_PATH = "/api/v1/users/wallet"
+EXCHANGE_PATH = "/api/v1/users/wallet/exchange"
+INVITATIONS_PATH = "/api/v1/users/invitations"
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -421,6 +424,105 @@ def submit_checkin(
     )
 
 
+def get_wallet(session: requests.Session, account: Account) -> Dict[str, Any]:
+    data = request_json(session, "GET", account.origin + WALLET_PATH, envelope=True)
+    return data if isinstance(data, dict) else {}
+
+
+def exchange_voucher(
+    session: requests.Session,
+    account: Account,
+    code: str,
+) -> Dict[str, Any]:
+    data = request_json(
+        session,
+        "POST",
+        account.origin + EXCHANGE_PATH,
+        body={"code": code},
+        envelope=True,
+    )
+    return data if isinstance(data, dict) else {}
+
+
+def get_invitation_summary(session: requests.Session, account: Account) -> Dict[str, Any]:
+    query = urllib.parse.urlencode({"page": 1, "size": 1})
+    data = request_json(
+        session,
+        "GET",
+        account.origin + INVITATIONS_PATH + "?" + query,
+        envelope=True,
+    )
+    if not isinstance(data, dict):
+        return {}
+    items = data.get("items") if isinstance(data.get("items"), list) else []
+    count = _as_int(data.get("count"))
+    return {"count": count if count is not None else len(items)}
+
+
+def _wallet_balance(wallet: Any) -> Optional[float]:
+    if not isinstance(wallet, dict):
+        return None
+    for key in ("balance", "points", "total_points", "available"):
+        value = wallet.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+    return None
+
+
+def _exchange_codes() -> List[str]:
+    raw = os.environ.get("MONKEYCODE_EXCHANGE_CODES", "")
+    return [code.strip() for code in re.split(r"[,&\n]+", raw) if code.strip()]
+
+
+def _run_task_extras(
+    session: requests.Session,
+    account: Account,
+    result: AccountResult,
+) -> AccountResult:
+    """任务中心补充项：邀请概览、钱包余额、可选兑换码兑换。"""
+    if not result.ok:
+        return result
+    notes: List[str] = []
+    try:
+        invite = get_invitation_summary(session, account)
+        count = invite.get("count")
+        if isinstance(count, int):
+            result.detail["invitations"] = count
+            if count > 0:
+                notes.append(f"已邀请 {count} 人")
+    except MonkeyError as exc:
+        result.detail["invitations_error"] = _sanitize(str(exc), 120)
+    try:
+        balance = _wallet_balance(get_wallet(session, account))
+        if balance is not None:
+            result.detail["balance"] = balance
+    except MonkeyError:
+        pass
+    codes = _exchange_codes()
+    if codes:
+        before_balance = result.detail.get("balance")
+        for _code in codes:
+            try:
+                exchange_voucher(session, account, _code)
+                notes.append("兑换码已提交")
+            except MonkeyError as exc:
+                notes.append(f"兑换码失败：{_sanitize(str(exc), 80)}")
+        try:
+            after_balance = _wallet_balance(get_wallet(session, account))
+            if (
+                isinstance(before_balance, (int, float))
+                and after_balance is not None
+                and after_balance > before_balance
+            ):
+                notes.append(f"余额 +{after_balance - before_balance:.0f}")
+        except MonkeyError:
+            pass
+    if notes:
+        result.detail["tasks"] = notes
+        result.message = f"{result.message}；" + "；".join(notes)
+    return result
+
+
 def _status_view(status: Dict[str, Any]) -> Dict[str, Any]:
     """Keep only non-secret status fields for logs and tests."""
 
@@ -450,12 +552,16 @@ def run_account(
         print(f"[{account.label}] 读取签到状态")
         before = get_status(session, account)
         if before["checked_in"]:
-            return AccountResult(
-                account=account,
-                ok=True,
-                outcome="done",
-                message="服务端确认今天已经签到，未重复提交",
-                detail={"before": _status_view(before)},
+            return _run_task_extras(
+                session,
+                account,
+                AccountResult(
+                    account=account,
+                    ok=True,
+                    outcome="done",
+                    message="服务端确认今天已经签到，未重复提交",
+                    detail={"before": _status_view(before)},
+                ),
             )
 
         print(f"[{account.label}] 领取 Cap challenge")
@@ -482,16 +588,20 @@ def run_account(
             note = "服务端已确认签到"
             if submit_error:
                 note += "（提交回执异常，但回读确认成功）"
-            return AccountResult(
-                account=account,
-                ok=True,
-                outcome="claimed",
-                message=note,
-                detail={
-                    "before": _status_view(before),
-                    "after": _status_view(after),
-                    "challenge_count": len(solutions),
-                },
+            return _run_task_extras(
+                session,
+                account,
+                AccountResult(
+                    account=account,
+                    ok=True,
+                    outcome="claimed",
+                    message=note,
+                    detail={
+                        "before": _status_view(before),
+                        "after": _status_view(after),
+                        "challenge_count": len(solutions),
+                    },
+                ),
             )
         if submit_error:
             raise submit_error

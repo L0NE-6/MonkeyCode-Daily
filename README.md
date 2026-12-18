@@ -6,7 +6,7 @@
 
 **MonkeyCode 国内版 / 国际版 · 多账号每日签到 · Cap PoW · 服务端回读**
 
-> 当前版本：**v1.0.0**（2026-11-24） · CN 与 Intl 分别配置、分别执行，Cap 计算后再次读取签到状态
+> 当前版本：**v1.1.0**（2026-12-18） · CN 与 Intl 分别配置、分别执行，Cap 计算后再次读取签到状态
 
 [简体中文](README.md) · [English](docs/README.en.md) · [繁體中文](docs/README.zh-Hant.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [Português (BR)](docs/README.pt-BR.md)
 
@@ -350,3 +350,14 @@ MonkeyCode-Daily/
 <div align="center">
   <sub>L0NE-6 · DAILY SIGNAL &nbsp;|&nbsp; 点个 <b>Star</b>，让下一轮自动化有迹可循</sub>
 </div>
+
+---
+
+## 任务中心（v1.1.0）
+
+签到成功 / 今日已签后继续执行 best-effort 的任务中心项（失败只附注，不影响签到结论）：
+
+- 邀请概览：`GET /api/v1/users/invitations?page=1&size=1` → `count`
+- 钱包余额：`GET /api/v1/users/wallet` → `balance/points`
+- 兑换码：`MONKEYCODE_EXCHANGE_CODES`（逗号 / 换行分隔）→ 逐个 `POST /api/v1/users/wallet/exchange {"code": ...}`，兑换前后读钱包余额附注增量
+- 邀请注册（需要新用户）与社区活动（人工）不在自动化范围
