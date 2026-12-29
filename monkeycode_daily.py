@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import requests
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 DEFAULT_TIMEOUT = 20
 MAX_HASHES = 8_000_000
 MAX_CHALLENGE_MS = 600_000
@@ -310,11 +310,11 @@ def solve_cap(
         raise ProtocolError("Cap challenge 缺少 challenge 字段")
 
     count = _required_int(inner.get("c"), "c", 1, 100)
-    size = _required_int(inner.get("s"), "s", 1, 64)
-    difficulty = _required_int(inner.get("d"), "d", 1, 4)
+    size = _required_int(inner.get("s"), "s", 1, 128)
+    difficulty = _required_int(inner.get("d"), "d", 1, 5)
 
     token = challenge.get("token")
-    if not isinstance(token, str) or not token or len(token) > 256:
+    if not isinstance(token, str) or not token or len(token) > 512:
         raise ProtocolError("Cap token 无效")
     if any(char not in "0123456789abcdefABCDEF" for char in token):
         raise ProtocolError("Cap token 不是十六进制")
@@ -460,9 +460,13 @@ def get_invitation_summary(session: requests.Session, account: Account) -> Dict[
 
 
 def _wallet_balance(wallet: Any) -> Optional[float]:
+    """钱包 balance 是千分之一积分；网页控制台按 /1000 显示。"""
     if not isinstance(wallet, dict):
         return None
-    for key in ("balance", "points", "total_points", "available"):
+    value = wallet.get("balance")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return round(float(value)) / 1000.0
+    for key in ("points", "total_points", "available"):
         value = wallet.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return float(value)
@@ -514,7 +518,7 @@ def _run_task_extras(
                 and after_balance is not None
                 and after_balance > before_balance
             ):
-                notes.append(f"余额 +{after_balance - before_balance:.0f}")
+                notes.append("余额 +%g" % (after_balance - before_balance))
         except MonkeyError:
             pass
     if notes:

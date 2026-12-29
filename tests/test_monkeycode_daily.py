@@ -117,7 +117,7 @@ class MonkeyCodeDailyTests(unittest.TestCase):
             [
                 FakeResponse({"code": 0, "data": {"checked_in": True, "streak": 7}}),
                 FakeResponse({"code": 0, "data": {"count": 2, "items": []}}),
-                FakeResponse({"code": 0, "data": {"balance": 1234}}),
+                FakeResponse({"code": 0, "data": {"balance": 1234000}}),
             ]
         )
         account = daily.Account("cn", "CN-1", "monkeycode_ai_session=x", daily.ORIGINS["cn"])
@@ -212,10 +212,10 @@ class MonkeyCodeDailyTests(unittest.TestCase):
             [
                 FakeResponse({"code": 0, "data": {"checked_in": True, "streak": 3}}),
                 FakeResponse({"code": 0, "data": {"count": 1, "items": []}}),
-                FakeResponse({"code": 0, "data": {"balance": 100}}),
+                FakeResponse({"code": 0, "data": {"balance": 100000}}),
                 FakeResponse({"code": 0, "data": {}}),
                 FakeResponse({"code": 0, "data": {}}),
-                FakeResponse({"code": 0, "data": {"balance": 300}}),
+                FakeResponse({"code": 0, "data": {"balance": 300000}}),
             ]
         )
         account = daily.Account("cn", "CN-1", "monkeycode_ai_session=x", daily.ORIGINS["cn"])
@@ -281,6 +281,26 @@ class MonkeyCodeDailyTests(unittest.TestCase):
         self.assertEqual(run_account.call_count, 2)
         notify.assert_not_called()
         self.assertIn("network down", output.getvalue())
+
+    def test_wallet_balance_is_milli_credits(self):
+        self.assertEqual(daily._wallet_balance({"balance": 54487}), 54.487)
+        self.assertEqual(daily._wallet_balance({"balance": 1234000}), 1234.0)
+
+    def test_solver_accepts_vendor_limits_s128_d5(self):
+        challenge = {
+            "challenge": {"c": 1, "s": 128, "d": 5},
+            "token": "abcdef0123456789",
+            "expires": 1_700_000_060 * 1000,
+        }
+        solutions = daily.solve_cap(challenge, now=1_700_000_000, max_hashes=2_000_000)
+        self.assertEqual(1, len(solutions))
+        self.assertIsInstance(solutions[0], int)
+
+    def test_solver_rejects_over_vendor_limits(self):
+        with self.assertRaises(daily.ProtocolError):
+            daily.solve_cap({"challenge": {"c": 1, "s": 129, "d": 2}, "token": "aa", "expires": 1_700_000_060 * 1000}, now=1_700_000_000)
+        with self.assertRaises(daily.ProtocolError):
+            daily.solve_cap({"challenge": {"c": 1, "s": 8, "d": 6}, "token": "aa", "expires": 1_700_000_060 * 1000}, now=1_700_000_000)
 
 
 if __name__ == "__main__":
